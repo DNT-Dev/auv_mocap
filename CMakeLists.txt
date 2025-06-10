@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.0.2)
 project(auv_mocap)
+set (CMAKE_CXX_STANDARD 17)
 
 ## Compile as C++11, supported in ROS Kinetic and newer
 # add_compile_options(-std=c++11)
@@ -18,6 +19,9 @@ find_package(catkin REQUIRED COMPONENTS
   tf2_ros
   tf2_geometry_msgs
 )
+
+find_package (Eigen3 3.3 REQUIRED NO_MODULE)
+
 
 ## System dependencies are found with CMake's conventions
 # find_package(Boost REQUIRED COMPONENTS system)
@@ -142,6 +146,7 @@ include_directories(
 ## The recommended prefix ensures that target names across packages don't collide
 add_executable(detector_node src/detector_node.cpp src/utils.cpp)
 add_executable(tf_node src/tf_node.cpp)
+add_executable(pose_node src/pose_node.cpp src/utils.cpp)
 
 ## Rename C++ executable without prefix
 ## The above recommended prefix causes long target names, the following renames the
@@ -153,10 +158,12 @@ add_executable(tf_node src/tf_node.cpp)
 ## same as for the library above
 add_dependencies(detector_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 add_dependencies(tf_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
+add_dependencies(pose_node ${${PROJECT_NAME}_EXPORTED_TARGETS} ${catkin_EXPORTED_TARGETS})
 
 ## Specify libraries to link a library or executable target against
 target_link_libraries(detector_node ${catkin_LIBRARIES})
 target_link_libraries(tf_node ${catkin_LIBRARIES})
+target_link_libraries(pose_node ${catkin_LIBRARIES} Eigen3::Eigen)
 
 
 #############
@@ -184,6 +191,7 @@ target_link_libraries(tf_node ${catkin_LIBRARIES})
 install(TARGETS 
   tf_node
   detector_node
+  pose_node
   ARCHIVE DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   LIBRARY DESTINATION ${CATKIN_PACKAGE_LIB_DESTINATION}
   RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
