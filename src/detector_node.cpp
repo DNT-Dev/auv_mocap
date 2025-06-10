@@ -175,9 +175,9 @@ private:
 
           transform.header.stamp = ros::Time::now();
           // Swap frame_id and child_frame_id for inverted transform
-          transform.header.frame_id =
-              cv::format("aruco_marker_%d", markerIds[i]);
-          transform.child_frame_id = cameraName;
+          transform.child_frame_id =
+              cv::format("aruco_marker_%d_from_camera_%d", markerIds[i], camera_id);
+          transform.header.frame_id = cameraName;
 
           // Original transform: camera -> marker
           tf2::Vector3 t_orig(tvecs[i][0], tvecs[i][1], tvecs[i][2]);
@@ -237,9 +237,8 @@ private:
 
       // cv::imshow(cameraName, imageCopy);
       // cv::waitKey(1);
-    } catch (cv_bridge::Exception &e) {
-      ROS_ERROR("Could not convert from '%s' to 'bgr8'.",
-                msg->encoding.c_str());
+    } catch (std::exception &e) {
+      ROS_ERROR("Encountered error during image processing %s", e.what());
     }
   }
 };
