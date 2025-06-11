@@ -3,7 +3,6 @@ function performCorrelationAndSaveResults(videoSignals, videoFilePaths, allVideo
         disp('Not enough video signals to perform correlation.');
         return;
     end
-
     disp('--- Normalizing signal lengths ---');
     maxLength = 0;
     for k = 1:length(videoSignals)
@@ -11,24 +10,26 @@ function performCorrelationAndSaveResults(videoSignals, videoFilePaths, allVideo
             maxLength = length(videoSignals{k});
         end
     end
-    
+
+    % Pad with empty structs for transform signals
     for k = 1:length(videoSignals)
         currentLength = length(videoSignals{k});
         if currentLength < maxLength
-            videoSignals{k} = [videoSignals{k}, zeros(1, maxLength - currentLength)];
-            fprintf('  Padded signal for %s from %d to %d frames.\\\\n', videoFilePaths{k}, currentLength, maxLength);
+            pad = repmat({struct('rvec', [], 'tvec', [])}, 1, maxLength - currentLength);
+            videoSignals{k} = [videoSignals{k}, pad];
+            fprintf('  Padded signal for %s from %d to %d frames.\\n', videoFilePaths{k}, currentLength, maxLength);
         end
     end
-    
-    reference_video_index = 1; 
-    
+
+    reference_video_index = 1;
+
     correlation_frame_rate = 0;
     if ~isempty(allVideoFrameRates)
         uniqueFrameRates = unique(allVideoFrameRates);
         if numel(uniqueFrameRates) > 1
             warning('Correlator:MultipleFrameRates', ...
-                    'Multiple frame rates detected among videos: %s. Using the first one (%.2f fps) for correlation. Ensure this is appropriate.', ...
-                    mat2str(uniqueFrameRates), uniqueFrameRates(1));
+                'Multiple frame rates detected among videos: %s. Using the first one (%.2f fps) for correlation. Ensure this is appropriate.', ...
+                mat2str(uniqueFrameRates), uniqueFrameRates(1));
         end
         correlation_frame_rate = uniqueFrameRates(1); % Use the first unique frame rate
     else
@@ -36,58 +37,99 @@ function performCorrelationAndSaveResults(videoSignals, videoFilePaths, allVideo
         correlation_frame_rate = 30.0; % Default if none determined
     end
 
-    fprintf('\\\\n--- Calling CorrelationCalculator ---\\\\n');
-    fprintf('Number of signals: %d\\\\n', length(videoSignals));
-    if ~isempty(videoFilePaths)
-        fprintf('Reference video index (1-based): %d (%s)\\\\n', reference_video_index, videoFilePaths{reference_video_index});
-    else
-        fprintf('Reference video index (1-based): %d (File path not available)\\\\n', reference_video_index);
+    % --- Extract translation and rotation signals for correlation ---
+    translationSignals = {};
+    rotationSignals = {};
+    for k = 1:length(videoSignals)
+        transforms = videoSignals{k};
+        tvecs = nan(3, maxLength);
+        qvecs = nan(4, maxLength);
+        for f = 1:maxLength
+            t = transforms{f}.tvec;
+            r = transforms{f}.rvec;
+            if ~isempty(t)
+                tvecs(:,f) = t(:);
+            end
+            if ~isempty(r)
+                q = rotm2quat(rotationVectorToMatrix(r(:)'));
+                qvecs(:,f) = q(:);
+            end
+        end
+        translationSignals{k} = tvecs;
+        rotationSignals{k} = qvecs;
     end
-    fprintf('Frame rate for correlation: %.2f fps\\\\n', correlation_frame_rate);
-    
+
+    % --- Compute difference signals with respect to reference ---
+    refT = translationSignals{reference_video_index};
+    refQ = rotationSignals{reference_video_index};
+    diffTranslationSignals = {};
+    cosineSimSignals = {};
+    for k = 1:length(videoSignals)
+        if k == reference_video_index
+            diffTranslationSignals{k} = zeros(1, maxLength);
+            cosineSimSignals{k} = ones(1, maxLength);
+            continue;
+        end
+        tvecs = translationSignals{k};
+        qvecs = rotationSignals{k};
+        diffT = nan(1, maxLength);
+        cosSim = nan(1, maxLength);
+        for f = 1:maxLength
+            if all(~isnan(tvecs(:,f))) && all(~isnan(refT(:,f)))
+                diffT(f) = norm(tvecs(:,f) - refT(:,f));
+            else
+                diffT(f) = NaN;
+            end
+            if all(~isnan(qvecs(:,f))) && all(~isnan(refQ(:,f)))
+                % Cosine similarity for quaternions
+                cosSim(f) = abs(dot(qvecs(:,f), refQ(:,f)) / (norm(qvecs(:,f)) * norm(refQ(:,f))));
+            else
+                cosSim(f) = NaN;
+            end
+        end
+        diffTranslationSignals{k} = diffT;
+        cosineSimSignals{k} = cosSim;
+    end
+
+    % --- Call CorrelationCalculator on translation and rotation signals ---
     try
-        [relative_delays_seconds, alignment_instructions] = CorrelationCalculator(videoSignals, reference_video_index, correlation_frame_rate);
-        
-        disp('\\\\n--- Correlation Results ---');
-        disp('Relative Delays (seconds):');
-        disp(relative_delays_seconds);
-        
-        disp('\\\\nAlignment Instructions:');
-        disp(alignment_instructions);
-        
-        assignin('base', 'correlation_delays_seconds', relative_delays_seconds);
-        assignin('base', 'correlation_alignment_instructions', alignment_instructions);
-        assignin('base', 'correlated_video_paths', videoFilePaths);
-        
-        disp('Correlation results stored in workspace variables.');
-        
+        [delays_translation, align_translation] = CorrelationCalculator(diffTranslationSignals, reference_video_index, correlation_frame_rate);
+        [delays_rotation, align_rotation] = CorrelationCalculator(cosineSimSignals, reference_video_index, correlation_frame_rate);
+
+        disp('--- Correlation Results (Translation) ---');
+        disp(delays_translation);
+        disp('--- Correlation Results (Rotation Cosine Similarity) ---');
+        disp(delays_rotation);
+
+        assignin('base', 'correlation_delays_translation', delays_translation);
+        assignin('base', 'correlation_delays_rotation', delays_rotation);
+
         % Save all results to .mat file
         resultsToSave = struct(...
             'all_aruco_detections', allDetections, ...
             'submitted_camera_configs', submitted_cameras, ...
-            'correlation_delays_seconds', relative_delays_seconds, ...
-            'correlation_alignment_instructions', alignment_instructions, ...
-            'correlated_video_paths', {videoFilePaths}, ... % Cell array, ensure it's stored correctly
+            'correlation_delays_translation', delays_translation, ...
+            'correlation_delays_rotation', delays_rotation, ...
+            'correlated_video_paths', {videoFilePaths}, ...
             'correlation_frame_rate', correlation_frame_rate ...
-        );
-        
+            );
         save('aruco_detection_results.mat', '-struct', 'resultsToSave');
         disp('All detection and correlation results saved to aruco_detection_results.mat');
-        
+
     catch ME_correlate
-        fprintf('Error during CorrelationCalculator execution: %s\\\\n', ME_correlate.message);
-        fprintf('Stack trace:\\\\n');
+        fprintf('Error during CorrelationCalculator execution: %s\\n', ME_correlate.message);
+        fprintf('Stack trace:\\n');
         errStack = ME_correlate.stack;
         for k_err=1:length(errStack)
-            fprintf('  File: %s, Name: %s, Line: %d\\\\n', errStack(k_err).file, errStack(k_err).name, errStack(k_err).line);
+            fprintf('  File: %s, Name: %s, Line: %d\\n', errStack(k_err).file, errStack(k_err).name, errStack(k_err).line);
         end
         disp('Correlation could not be completed. Saving detection results only.');
         % Save detection results if correlation failed
         try
             if exist('aruco_detection_results.mat', 'file')
-                 save('aruco_detection_results.mat', 'allDetections', 'submitted_cameras', '-append');
+                save('aruco_detection_results.mat', 'allDetections', 'submitted_cameras', '-append');
             else
-                 save('aruco_detection_results.mat', 'allDetections', 'submitted_cameras');
+                save('aruco_detection_results.mat', 'allDetections', 'submitted_cameras');
             end
             disp('Detection results saved/appended to aruco_detection_results.mat');
         catch ME_save_fallback

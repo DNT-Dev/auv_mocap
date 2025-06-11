@@ -54,36 +54,23 @@ function [videoSignals, videoFilePaths, videoFrameRates, validSignalCount] = ext
                             'Video %s has frame rate %.2f fps, but the first processed video had %.2f fps. Correlation will use the frame rate of the first video (%.2f fps). Synchronization accuracy may be affected if rates differ significantly.', ...
                             videoData.videoPath, frameRate, firstFrameRate, firstFrameRate);
                 end
-                % Store this video's frame rate
+                % Store this video\'s frame rate
                 videoFrameRates = [videoFrameRates, frameRate];
 
-
-                signal = zeros(1, numFrames);
-                isFrameSet = false(1, numFrames);
-                markerEvents = videoData.detections;
-                
-                if height(markerEvents) > 0
-                    for k_event = 1:height(markerEvents)
-                        frameIdx_from_table = markerEvents.FrameIndex(k_event);
-                        
-                        if frameIdx_from_table < 1 || frameIdx_from_table > numFrames
-                            fprintf('    Warning: Invalid FrameIndex %d found in marker data for video %s. Max frames: %d. Skipping event.\\\\n', ...
-                                    frameIdx_from_table, videoData.videoPath, numFrames);
-                            continue;
-                        end
-                        
-                        if ~isFrameSet(frameIdx_from_table)
-                            tvec_cell = markerEvents.TranslationVector{k_event};
-                            if ~isempty(tvec_cell) && isnumeric(tvec_cell) && isvector(tvec_cell) && numel(tvec_cell) == 3
-                                tvec = tvec_cell(:);
-                                signal(frameIdx_from_table) = norm(tvec);
-                                isFrameSet(frameIdx_from_table) = true;
-                            end
-                        end
+                                % Store the full transform (rotation and translation) for each frame
+                markerEvents = videoData.detections; % Table with FrameIndex, Relative_RVec, Relative_TVec
+                transforms = cell(1, numFrames);
+                for frame_idx = 1:numFrames
+                    idx = find(markerEvents.FrameIndex == frame_idx, 1);
+                    if ~isempty(idx)
+                        transforms{frame_idx} = struct('rvec', markerEvents.Relative_RVec{idx}(:), ...
+                                                      'tvec', markerEvents.Relative_TVec{idx}(:));
+                    else
+                        transforms{frame_idx} = struct('rvec', [], 'tvec', []); % No detection for this frame
                     end
                 end
-                
-                videoSignals{end+1} = signal;
+                videoSignals{end+1} = transforms;
+
                 videoFilePaths{end+1} = videoData.videoPath;
                 validSignalCount = validSignalCount + 1;
                 fprintf('    Signal extracted for %s (Length: %d frames, FPS: %.2f).\\n', videoData.videoPath, numFrames, frameRate);

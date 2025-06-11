@@ -49,9 +49,11 @@ classdef ArucoDetector
             % Initialize MarkerResults as an empty table
             % Columns: 'MarkerID' (numeric), 'FrameIndex' (uint32),
             %          'RotationVector' (cell), 'TranslationVector' (cell)
-            obj.MarkerResults = table('Size', [0, 4], ...
-                                      'VariableTypes', {'double', 'uint32', 'cell', 'cell'}, ...
-                                      'VariableNames', {'MarkerID', 'FrameIndex', 'RotationVector', 'TranslationVector'});
+            % Updated for storing relative transform:
+            % Columns: 'FrameIndex' (uint32), 'Relative_RVec' (cell), 'Relative_TVec' (cell)
+            obj.MarkerResults = table('Size', [0, 3], ...
+                                      'VariableTypes', {'uint32', 'cell', 'cell'}, ...
+                                      'VariableNames', {'FrameIndex', 'Relative_RVec', 'Relative_TVec'});
             
             % IMPORTANT: The processVideo method must be updated to store 1-based frame indices
             % in the 'FrameIndex' column instead of timestamps.
@@ -267,9 +269,9 @@ classdef ArucoDetector
             totalFrames = obj.VideoReaderObj.NumFrames;
 
             % Reset MarkerResults for a new detection run
-            obj.MarkerResults = table('Size', [0, 4], ...
-                                      'VariableTypes', {'double', 'uint32', 'cell', 'cell'}, ...
-                                      'VariableNames', {'MarkerID', 'FrameIndex', 'RotationVector', 'TranslationVector'});
+            obj.MarkerResults = table('Size', [0, 3], ...
+                                      'VariableTypes', {'uint32', 'cell', 'cell'}, ...
+                                      'VariableNames', {'FrameIndex', 'Relative_RVec', 'Relative_TVec'});
             obj.MarkerResults.RotationVector = cell(0,1);
             obj.MarkerResults.TranslationVector = cell(0,1);
 
@@ -375,6 +377,163 @@ classdef ArucoDetector
             if obj.DisplayLiveDetection && ~isempty(obj.VideoFigure) && isvalid(obj.VideoFigure)
                 close(obj.VideoFigure);
                 obj.VideoFigure = [];
+            end
+        end
+
+        function obj = processVideo(obj)
+            % processVideo: Reads the video frame by frame, detects ArUco markers,
+            % estimates their pose if camera parameters are available,
+            % and stores the results in MarkerResults.
+            % If DisplayLiveDetection is true, it also shows the video with detected markers.
+
+            if isempty(obj.VideoReaderObj)
+                error('ArUcoDetector:NoVideoLoaded', 'VideoReader object is not initialized. Load a video first.');
+            end
+
+            % Reset MarkerResults before processing
+            obj.MarkerResults = table('Size', [0, 3], ...
+                                      'VariableTypes', {'uint32', 'cell', 'cell'}, ...
+                                      'VariableNames', {'FrameIndex', 'Relative_RVec', 'Relative_TVec'});
+
+            if obj.DisplayLiveDetection
+                if isempty(obj.VideoFigure) || ~isvalid(obj.VideoFigure)
+                    obj.VideoFigure = figure('Name', 'ArUco Marker Detection', 'NumberTitle', 'off');
+                else
+                    figure(obj.VideoFigure); % Bring to front if already exists
+                end
+                ax = gca;
+            end
+
+            fprintf('Processing video: %s...\\n', obj.VideoPath);
+            frameCounter = 0;
+            startTime = tic;
+
+            while hasFrame(obj.VideoReaderObj)
+                frameCounter = frameCounter + 1;
+                try
+                    frame = readFrame(obj.VideoReaderObj);
+                catch ME_read
+                    fprintf('Warning: Could not read frame %d. Error: %s. Skipping frame.\\n', frameCounter, ME_read.message);
+                    continue; % Skip to next frame
+                end
+
+                % Detect ArUco markers
+                try
+                    [markerIds, markerCorners, ~] = readArucoMarkers(frame, obj.ArUcoDictionary);
+                catch ME_aruco
+                     fprintf('Warning: Error in readArucoMarkers for frame %d: %s. Skipping frame.\\n', frameCounter, ME_aruco.message);
+                     if obj.DisplayLiveDetection
+                        try
+                            imshow(frame, 'Parent', ax);
+                            title(ax, sprintf('Frame %d / %d (Error in Aruco detection)', frameCounter, obj.NumFrames));
+                            drawnow;
+                        catch ME_disp_err
+                            fprintf('Error displaying frame with error message: %s\\n', ME_disp_err.message);
+                        end
+                     end
+                     continue; % Skip to next frame
+                end
+
+                tvec0 = [];
+                rvec0 = [];
+                tvec1 = [];
+                rvec1 = [];
+                found0 = false;
+                found1 = false;
+
+                if ~isempty(markerIds) && ~isempty(obj.CameraParams) && obj.MarkerSize > 0
+                    % Estimate pose for all detected markers
+                    [rvecs, tvecs, ~] = estimateArucoPose(markerCorners, obj.MarkerSize, obj.CameraParams);
+                    
+                    for j = 1:length(markerIds)
+                        if markerIds(j) == 0
+                            tvec0 = tvecs(j, :);
+                            rvec0 = rvecs(j, :);
+                            found0 = true;
+                        elseif markerIds(j) == 1
+                            tvec1 = tvecs(j, :);
+                            rvec1 = rvecs(j, :);
+                            found1 = true;
+                        end
+                        if found0 && found1
+                            break; % Found both markers
+                        end
+                    end
+                end
+
+                if found0 && found1
+                    % Calculate relative transform from marker 0 to marker 1
+                    % T_cam_marker0
+                    T_cam_marker0 = [rotationVectorToMatrix(rvec0), tvec0'; 0 0 0 1];
+                    % T_cam_marker1
+                    T_cam_marker1 = [rotationVectorToMatrix(rvec1), tvec1'; 0 0 0 1];
+                    
+                    % T_marker0_marker1 = inv(T_cam_marker0) * T_cam_marker1
+                    T_marker0_marker1 = T_cam_marker0 \\ T_cam_marker1; % More stable than inv() *
+                    
+                    relative_R_matrix = T_marker0_marker1(1:3, 1:3);
+                    relative_tvec = T_marker0_marker1(1:3, 4)'; % Ensure row vector
+                    relative_rvec = rotationMatrixToVector(relative_R_matrix);
+
+                    newRow = table(uint32(frameCounter), {relative_rvec}, {relative_tvec}, ...
+                                   'VariableNames', {'FrameIndex', 'Relative_RVec', 'Relative_TVec'});
+                    obj.MarkerResults = [obj.MarkerResults; newRow];
+                end
+
+                if obj.DisplayLiveDetection
+                    displayFrame = frame;
+                    if ~isempty(markerIds)
+                        % Insert marker boundaries
+                        displayFrame = insertShape(displayFrame, 'Polygon', reshape(markerCorners', 1, []), 'LineWidth', 2, 'Color', 'yellow');
+                        
+                        % Display IDs and pose axes if available
+                        if ~isempty(obj.CameraParams) && obj.MarkerSize > 0 && exist('rvecs', 'var') && exist('tvecs', 'var')
+                            worldPoints = [0 0 0; obj.MarkerSize/2 0 0; 0 obj.MarkerSize/2 0; 0 0 obj.MarkerSize/2];
+                            for j = 1:size(markerCorners, 3) % Iterate through detected markers
+                                % Project axis points to image
+                                imagePoints = worldToImage(obj.CameraParams, rvecs(j,:), tvecs(j,:), worldPoints);
+                                % Draw axes lines
+                                displayFrame = insertShape(displayFrame, 'Line', [imagePoints(1,:) imagePoints(2,:); ...
+                                                                          imagePoints(1,:) imagePoints(3,:); ...
+                                                                          imagePoints(1,:) imagePoints(4,:)], ...
+                                                      'LineWidth', 3, 'Color', {'red', 'green', 'blue'});
+                                % Insert marker ID text
+                                displayFrame = insertText(displayFrame, markerCorners(1,:,j), num2str(markerIds(j)), ...
+                                                      'FontSize', 18, 'BoxColor', 'yellow', 'BoxOpacity', 0.4, 'TextColor', 'black');
+                            end
+                        else
+                             % Just display IDs if pose not estimated
+                            for j = 1:size(markerCorners, 3)
+                                displayFrame = insertText(displayFrame, markerCorners(1,:,j), num2str(markerIds(j)), ...
+                                                      'FontSize', 18, 'BoxColor', 'cyan', 'BoxOpacity', 0.4, 'TextColor', 'black');
+                            end
+                        end
+                    end
+                    imshow(displayFrame, 'Parent', ax);
+                    title(ax, sprintf('Frame %d / %d (%.2f fps)', frameCounter, obj.NumFrames, frameCounter/toc(startTime)));
+                    drawnow; % Update display
+                end
+
+                if mod(frameCounter, 100) == 0
+                    fprintf('Processed %d / %d frames (%.2f seconds elapsed)...\\n', frameCounter, obj.NumFrames, toc(startTime));
+                end
+            end
+
+            processingTime = toc(startTime);
+            fprintf('Finished processing video. Total frames: %d. Time taken: %.2f seconds (Avg FPS: %.2f).\\n', ...
+                    frameCounter, processingTime, frameCounter/processingTime);
+            if height(obj.MarkerResults) > 0
+                fprintf('Found relative transforms for %d frames.\\n', height(obj.MarkerResults));
+            else
+                fprintf('No frames found where both marker 0 and marker 1 were visible with valid poses.\\n');
+            end
+
+            % Close the figure if it was used for live display
+            if obj.DisplayLiveDetection && ~isempty(obj.VideoFigure) && isvalid(obj.VideoFigure)
+                % Do not close automatically, user might want to inspect it.
+                % close(obj.VideoFigure);
+                % obj.VideoFigure = [];
+                disp('Live display window kept open. Close it manually if needed.');
             end
         end
 
