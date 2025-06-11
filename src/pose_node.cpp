@@ -180,7 +180,7 @@ public:
 
 int main(int argc, char **argv) {
 
-  ros::init(argc, argv, "aruco_detector");
+  ros::init(argc, argv, "aruco_pose_estimator");
   ros::NodeHandle nh;
   ros::Rate rate(10);
 
@@ -223,7 +223,8 @@ int main(int argc, char **argv) {
         transformStampedToTransform(m0_to_m1_msg, m0_to_m1);
         m0_to_m1_msg.child_frame_id =
             "aruco_marker_1_from_0_for_camera_" + std::to_string(cameraId);
-        m0_to_m1_msg.header.frame_id = "aruco_marker_0_every_camera";
+        m0_to_m1_msg.header.frame_id = "aruco_marker_1_from_camera_" +
+                                       std::to_string(cameraId);
         m0_to_m1_msg.header.stamp = ros::Time::now();
         tf_br.sendTransform(m0_to_m1_msg);
         transforms.push_back(m0_to_m1);
