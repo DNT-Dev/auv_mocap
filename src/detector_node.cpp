@@ -1,23 +1,23 @@
-#include <cv_bridge/cv_bridge.h>
-#include <fstream>
-#include <geometry_msgs/PoseStamped.h>
-#include <geometry_msgs/TransformStamped.h>
-#include <image_transport/image_transport.h>
-#include <ros/package.h>
-#include <ros/publisher.h>
-#include <ros/ros.h>
-#include <ros/spinner.h>
-#include <sensor_msgs/Image.h>
-#include <sstream>
-#include <string>
+#include "geometry_msgs/TransformStamped.h"
 #include "mocap/utils.hpp"
-#include "auv_mocap/ConfidenceLevel.h"
-#include "opencv2/aruco.hpp"
 #include "opencv2/aruco/dictionary.hpp"
-#include "opencv2/calib3d.hpp"
+#include "ros/publisher.h"
+#include "ros/spinner.h"
 #include "tf2/LinearMath/Quaternion.h"
 #include "tf2/LinearMath/Transform.h"
 #include "tf2_ros/transform_broadcaster.h"
+#include <cv_bridge/cv_bridge.h>
+#include <fstream>
+#include <geometry_msgs/PoseStamped.h>
+#include <image_transport/image_transport.h>
+#include <opencv2/aruco.hpp>
+#include <opencv2/opencv.hpp>
+#include <ros/package.h>
+#include <ros/ros.h>
+#include <sensor_msgs/Image.h>
+#include <sstream>
+#include <string>
+#include <unordered_map>
 
 class Camera {
 public:
@@ -122,8 +122,7 @@ public:
   }
 
   void spin() {
-    ros::MultiThreadedSpinner spinner(4);
-    spinner.spin();
+    ros::spin();
   }
 
 private:
@@ -131,72 +130,26 @@ private:
   image_transport::ImageTransport it_;
   cv::Mat objPoints;
   std::vector<Camera> cameras;
-  const cv::Ptr<cv::aruco::Dictionary> dictionary =
+  std::vector<int> markerIds;
+  std::vector<std::vector<cv::Point2f>> markerCorners;
+  cv::Ptr<cv::aruco::Dictionary> dictionary =
       cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_250);
-  tf2_ros::TransformBroadcaster tf_br;
-
-  void _sendMarkerTransform(std::string_view cameraName,std::string_view markerLabel, const int &markerId,
-                            const cv::Vec3d &rvec, const cv::Vec3d &tvec,
-                            int camera_id) {
-    geometry_msgs::TransformStamped transform;
-
-    transform.header.stamp = ros::Time::now();
-    // Swap frame_id and child_frame_id for inverted transform
-    transform.child_frame_id = markerLength;
-        
-    transform.header.frame_id = cameraName;
-
-    // Original transform: camera -> marker
-    tf2::Vector3 t_orig(tvec[0], tvec[1], tvec[2]);
-    tf2::Quaternion q_orig;
-    quaternionFromRvecs(rvec, q_orig);
-    q_orig.normalize();
-    tf2::Transform tf_orig(q_orig, t_orig);
-
-    // Invert the transform: marker -> camera
-    tf2::Transform tf_inv = tf_orig.inverse();
-    transformToTransformStamped(tf_inv, transform);
-    tf_br.sendTransform(transform);
-  }
-
-  void _sendMarkerDetectionConfidence(
-      std::string_view cameraName, std::string_view markerLabel, const std::vector<cv::Point2f> &corners,
-      const cv::Vec3d &rvec, const cv::Vec3d &tvec, const int &markerId,
-      const cv::Mat &cameraMatrix, const cv::Mat &distCoeffs) {
-    std::vector<cv::Point2f> projectedPoints;
-    cv::projectPoints(objPoints, rvec, tvec, cameraMatrix, distCoeffs,
-                      projectedPoints);
-
-    double totalError = 0;
-    for (size_t i = 0; i < corners.size(); ++i) {
-      double error = cv::norm(corners[i] - projectedPoints[i]);
-      totalError += error;
-    }
-
-    double averageError = totalError / corners.size();
-    auv_mocap::ConfidenceLevel confidenceMsg;
-    confidenceMsg.header.stamp = ros::Time::now();
-    confidenceMsg.header.frame_id = cameraName.data();
-    confidenceMsg.child_frame_id = markerLabel;
-  }
+  std::vector<cv::Vec3d> rvecs = std::vector<cv::Vec3d>(10, cv::Vec3d(0, 0, 0));
+  std::vector<cv::Vec3d> tvecs = std::vector<cv::Vec3d>(10, cv::Vec3d(0, 0, 0));
+  geometry_msgs::TransformStamped transform;
 
   // Length of the marker side in meters
   const float markerLength = 0.15f;
   void imageCallback(const sensor_msgs::ImageConstPtr &msg,
                      const int camera_id) {
+    static tf2_ros::TransformBroadcaster tf_br;
     const std::string cameraName = cv::format("camera_%d", camera_id);
     cv::Mat imageCopy;
     try {
-      std::vector<int> markerIds;
-      std::vector<std::vector<cv::Point2f>> markerCorners;
       // detect aruco markers
       cv::Mat image = cv_bridge::toCvShare(msg, "bgr8")->image;
       cv::aruco::detectMarkers(image, dictionary, markerCorners, markerIds);
       image.copyTo(imageCopy);
-      std::vector<cv::Vec3d> rvecs =
-          std::vector<cv::Vec3d>(10, cv::Vec3d(0, 0, 0));
-      std::vector<cv::Vec3d> tvecs =
-          std::vector<cv::Vec3d>(10, cv::Vec3d(0, 0, 0));
 
       if (!markerIds.empty()) {
         const cv::Mat &cameraMatrix = cameras[camera_id - 1].getCameraMatrix();
@@ -205,13 +158,13 @@ private:
         // convert maker points (2d) to 3d
         for (size_t i = 0; i < markerIds.size(); ++i) {
           cv::solvePnP(objPoints, markerCorners.at(i), cameraMatrix, distCoeffs,
-                       rvecs.at(i), tvecs.at(i), cv::SOLVEPNP_P3P);
+                       rvecs.at(i), tvecs.at(i));
         }
 
         bool foundGlobalMarker = false;
         for (size_t i = 0; i < markerIds.size(); ++i) {
 
-          if (markerIds[i] > _num_markers) {
+          if (markerIds[i] > 1) {
             continue;
           }
 
@@ -219,13 +172,47 @@ private:
             foundGlobalMarker = true;
           }
 
-          std::string markerFrame = cv::format("aruco_marker_%d_from_camera_%d", markerIds[i], camera_id);
+          transform.header.stamp = ros::Time::now();
+          // Swap frame_id and child_frame_id for inverted transform
+          transform.child_frame_id =
+              cv::format("aruco_marker_%d_from_camera_%d", markerIds[i], camera_id);
+          transform.header.frame_id = cameraName;
 
-          _sendMarkerTransform(cameraName, markerFrame, markerIds[i], rvecs[i], tvecs[i],
-                               camera_id);
-          _sendMarkerDetectionConfidence(cameraName, markerFrame, markerCorners[i], rvecs[i],
-                                         tvecs[i], markerIds[i], cameraMatrix,
-                                         distCoeffs);
+          // Original transform: camera -> marker
+          tf2::Vector3 t_orig(tvecs[i][0], tvecs[i][1], tvecs[i][2]);
+          tf2::Quaternion q_orig;
+          quaternionFromRvecs(rvecs[i], q_orig);
+          q_orig.normalize();
+
+          tf2::Transform tf_orig(q_orig, t_orig);
+
+          // Invert the transform: marker -> camera
+          tf2::Transform tf_inv = tf_orig.inverse();
+
+          tf2::Vector3 t_inv = tf_inv.getOrigin();
+          tf2::Quaternion q_inv = tf_inv.getRotation();
+
+          transform.transform.translation.x = t_inv.x();
+          transform.transform.translation.y = t_inv.y();
+          transform.transform.translation.z = t_inv.z();
+
+          ROS_INFO_STREAM("CAMERA " << camera_id << ": Detected marker "
+                                    << markerIds[i] << " with translation: "
+                                    << transform.transform.translation.x << ", "
+                                    << transform.transform.translation.y << ", "
+                                    << transform.transform.translation.z
+                                    << " and rotation: " << q_inv.x() << ", "
+                                    << q_inv.y() << ", " << q_inv.z() << ", "
+                                    << q_inv.w());
+
+          transform.transform.rotation.x = q_inv.x();
+          transform.transform.rotation.y = q_inv.y();
+          transform.transform.rotation.z = q_inv.z();
+          transform.transform.rotation.w = q_inv.w();
+
+          tf_br.sendTransform(transform);
+          // ROS_INFO("CAMERA %d: Sent transform to marker %d", camera_id,
+          //  markerIds[i]);
 
           cv::drawFrameAxes(imageCopy, cameraMatrix, distCoeffs, rvecs[i],
                             tvecs[i], markerLength * 1.5f, 2);
