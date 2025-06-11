@@ -1,0 +1,5 @@
+<launch>
+ <node pkg="auv_mocap" type="pose_node" name="aruco_pose_node" output="screen">
+ <param name="num_cameras" value="3" />
+  </node>
+</launch>

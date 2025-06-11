@@ -26,6 +26,9 @@
   <exec_depend>tf2_ros</exec_depend>
   <exec_depend>tf2_geometry_msgs</exec_depend>
   
+   <build_depend>eigen</build_depend>
+    <build_export_depend>eigen</build_export_depend>
+    <exec_depend>eigen</exec_depend>
 
   <build_depend>cv_bridge</build_depend>
   <build_depend>geometry_msgs</build_depend>

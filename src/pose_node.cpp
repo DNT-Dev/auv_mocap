@@ -6,15 +6,14 @@
 #include "ros/time.h"
 #include "tf2_ros/transform_broadcaster.h"
 #include "tf2_ros/transform_listener.h"
-#include <Eigen/Dense>    // For Matrix, Vector, SVD
-#include <Eigen/Geometry> // For Quaternion, AngleAxis
-#include <boost/range/distance.hpp>
 #include <numeric>
 #include <ros/ros.h>
 #include <string>
 #include <tf2/LinearMath/Transform.h>
 #include <stdexcept>
 #include <vector>
+#include <Eigen/Dense>    // For Matrix, Vector, SVD
+#include <Eigen/Geometry> // For Quaternion, AngleAxis
 
 Eigen::Quaterniond rotationMean(
     const std::vector<Eigen::Quaterniond>& rotations,

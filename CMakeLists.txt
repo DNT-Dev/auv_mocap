@@ -59,8 +59,7 @@ find_package (Eigen3 3.3 REQUIRED NO_MODULE)
 ## Generate messages in the 'msg' folder
 add_message_files(
   FILES
-  ArucoPose.msg
-  ArucoPoseArray.msg
+  ConfidenceLevel.msg
 #   Message2.msg
 )
 

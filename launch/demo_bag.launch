@@ -1,0 +1,11 @@
+<launch>
+    <node pkg="rosbag" type="play" name="rosbag_play" args="-l $(find auv_mocap)/../../mocaru.bag" output="screen">
+        <remap from="/one/image_raw" to="/camera_1/image_raw" />
+        <remap from="/two/image_raw" to="/camera_2/image_raw" />
+        <remap from="/four/image_raw" to="/camera_3/image_raw" />
+        <remap from="/five/image_raw" to="/camera_4/image_raw" />
+        <remap from="/six/image_raw" to="/camera_5/image_raw" />
+        <remap from="/nine/image_raw" to="/camera_6/image_raw"/>
+    </node>
+     <!-- <include file="$(find auv_mocap)/launch/detector.launch" /> -->
+</launch>
