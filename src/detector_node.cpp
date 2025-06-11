@@ -1,6 +1,7 @@
 #include "geometry_msgs/TransformStamped.h"
 #include "mocap/utils.hpp"
 #include "opencv2/aruco/dictionary.hpp"
+#include "opencv2/calib3d.hpp"
 #include "ros/publisher.h"
 #include "ros/spinner.h"
 #include "tf2/LinearMath/Quaternion.h"
@@ -159,6 +160,8 @@ private:
         for (size_t i = 0; i < markerIds.size(); ++i) {
           cv::solvePnP(objPoints, markerCorners.at(i), cameraMatrix, distCoeffs,
                        rvecs.at(i), tvecs.at(i));
+          cv::solvePnPRefineLM(objPoints, markerCorners.at(i), cameraMatrix, distCoeffs,
+                               rvecs.at(i), tvecs.at(i));
         }
 
         bool foundGlobalMarker = false;
