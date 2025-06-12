@@ -190,7 +190,7 @@ private:
           tf2::Transform tf_orig(q_orig, t_orig);
 
           // Invert the transform: marker -> camera
-          tf2::Transform tf_inv = tf_orig.inverse();
+          tf2::Transform tf_inv = tf_orig; // .inverse();
 
           tf2::Vector3 t_inv = tf_inv.getOrigin();
           tf2::Quaternion q_inv = tf_inv.getRotation();
@@ -218,6 +218,7 @@ private:
           if (markerIds[i] == 0) {
             transform.header.frame_id =
                 "world"; // Global marker frame is the world frame
+            tf_orig = tf_orig.inverse();
             transform.child_frame_id = cameraName;
             transform.transform.translation.x = tf_orig.getOrigin().x();
             transform.transform.translation.y = tf_orig.getOrigin().y();

@@ -45,6 +45,18 @@ def wait_till_ready(tf_buffer, num_cameras):
             rospy.logwarn_throttle(5.0, "Waiting for %d/%d cameras to be ready..." % (num_ready, num_cameras))
             time.sleep(1.0)
 
+def transform_to_matrix(transform_msg: geometry_msgs.msg.Transform): # Changed from TransformStamped
+    """Convert geometry_msgs/Transform to a 4x4 transformation matrix."""
+    translation = transform_msg.translation # Directly use transform_msg
+    rotation = transform_msg.rotation
+
+    # Convert quaternion to matrix
+    quat = [rotation.x, rotation.y, rotation.z, rotation.w]
+    trans = [translation.x, translation.y, translation.z]
+    matrix = tft.quaternion_matrix(quat)
+    matrix[0:3, 3] = trans
+    return matrix
+
 class StateEstimator(object):
     def __init__(self, nh):
         self.translations = []  # List of numpy arrays [x,y,z]
@@ -55,20 +67,15 @@ class StateEstimator(object):
     def computation(self):
         pass
 
-    def add_transform(self, transform_msg_transform):
-        # transform_msg_transform is geometry_msgs.msg.Transform
-        self.translations.append(np.array([
-            transform_msg_transform.translation.x,
-            transform_msg_transform.translation.y,
-            transform_msg_transform.translation.z
-        ]))
+    def add_transform(self, transform_matrix: np.ndarray): # Changed parameter
+        # transform_matrix is a 4x4 numpy ndarray
+        # Extract translation from the matrix (last column, first 3 rows)
+        translation_vector = transform_matrix[0:3, 3]
+        self.translations.append(translation_vector)
         
-        scipy_rot = R.from_quat([
-            transform_msg_transform.rotation.x,
-            transform_msg_transform.rotation.y,
-            transform_msg_transform.rotation.z,
-            transform_msg_transform.rotation.w
-        ])
+        # Extract rotation matrix (top-left 3x3 submatrix) and convert to scipy Rotation object
+        rotation_matrix_3x3 = transform_matrix[0:3, 0:3]
+        scipy_rot = R.from_matrix(rotation_matrix_3x3)
         self.rotations.append(scipy_rot)
 
 class AverageEstimator(StateEstimator):
@@ -166,12 +173,18 @@ def main():
                     source_lookup_frame,
                     rospy.Time(0) # Get the latest available transform
                 )
-                
+
+                # Get the transform from m0 to m1
+                transform_msg = m0_to_m1_stamped_msg.transform # This is geometry_msgs.msg.Transform
+
+                # Convert geometry_msgs.msg.Transform to a 4x4 numpy matrix
+                transform_matrix_4x4 = np.linalg.inv(transform_to_matrix(transform_msg))
+
                 # The transform m0_to_m1 is T_{target_lookup_frame <-- source_lookup_frame}
                 # i.e., T_{m1_camX <-- m0_camX}
 
-                # Add this transform to the state estimator
-                state_estimator.add_transform(m0_to_m1_stamped_msg.transform)
+                # Add this transform matrix to the state estimator
+                state_estimator.add_transform(transform_matrix_4x4)
 
                 # Now, broadcast a potentially re-framed transform, as in the C++ code
                 # The C++ code does:
