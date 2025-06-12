@@ -6,78 +6,63 @@
 #include "ros/time.h"
 #include "tf2_ros/transform_broadcaster.h"
 #include "tf2_ros/transform_listener.h"
-#include <numeric>
-#include <ros/ros.h>
-#include <string>
-#include <tf2/LinearMath/Transform.h>
-#include <stdexcept>
-#include <vector>
 #include <Eigen/Dense>    // For Matrix, Vector, SVD
 #include <Eigen/Geometry> // For Quaternion, AngleAxis
+#include <numeric>
+#include <ros/ros.h>
+#include <stdexcept>
+#include <string>
+#include <tf2/LinearMath/Transform.h>
+#include <thread>
+#include <vector>
+
 
 Eigen::Quaterniond rotationMean(
     const std::vector<Eigen::Quaterniond>& rotations,
-    const std::vector<double>& weights = std::vector<double>())
-{
-    if (rotations.empty())
-    {
-        throw std::invalid_argument("Mean of an empty rotation set is undefined.");
+    const std::vector<double>& weights = std::vector<double>()) {
+
+  if (rotations.empty()) {
+    throw std::invalid_argument("Mean of an empty rotation set is undefined.");
+  }
+
+  // Step 1: Handle weights
+  Eigen::VectorXd actualWeights;
+  if (weights.empty()) {
+    actualWeights = Eigen::VectorXd::Ones(rotations.size());
+  } else {
+    if (weights.size() != rotations.size()) {
+      throw std::invalid_argument("`weights` must match the number of rotations.");
     }
-
-    Eigen::VectorXd actualWeights;
-    if (weights.empty())
-    {
-        actualWeights = Eigen::VectorXd::Ones(rotations.size());
+    actualWeights = Eigen::Map<const Eigen::VectorXd>(weights.data(), weights.size());
+    if ((actualWeights.array() < 0).any()) {
+      throw std::invalid_argument("`weights` must be non-negative.");
     }
-    else
-    {
-        if (weights.size() != rotations.size())
-        {
-            throw std::invalid_argument("`weights` must have the same length as `rotations`.");
-        }
-        actualWeights = Eigen::Map<const Eigen::VectorXd>(weights.data(), weights.size());
-        if ((actualWeights.array() < 0).any())
-        {
-            throw std::invalid_argument("`weights` must be non-negative.");
-        }
-    }
+  }
 
-    // Convert quaternions to a 4xN matrix.
-    // Each column represents a quaternion (w, x, y, z).
-    Eigen::MatrixXd quatMatrix(4, rotations.size());
-    for (size_t i = 0; i < rotations.size(); ++i)
-    {
-        quatMatrix.col(i) << rotations[i].w(), rotations[i].x(), rotations[i].y(), rotations[i].z();
-    }
+  // Step 2: Build 4xN matrix with each quaternion as a column: [w, x, y, z]
+  Eigen::MatrixXd quatMatrix(4, rotations.size());
+  for (size_t i = 0; i < rotations.size(); ++i) {
+    Eigen::Quaterniond q = rotations[i].normalized();
+    // Ensure quaternions lie in the same hemisphere
+    if (q.w() < 0) q.coeffs() *= -1;
+    quatMatrix.col(i) << q.w(), q.x(), q.y(), q.z();
+  }
 
-    // Apply weights to each column of the quaternion matrix transpose.
-    // In Python, this is `weights * quat.T`.
-    // Here, we effectively scale each row of quatMatrix.transpose() by the corresponding weight.
-    // Or, we can use a diagonal matrix for weights: quatMatrix * actualWeights.asDiagonal() * quatMatrix.transpose()
-    // However, a direct element-wise multiplication on the transposed matrix is also efficient.
+  // Step 3: Compute weighted outer product matrix K = Q * W * Q^T
+  Eigen::MatrixXd weightedQuatMatrix = quatMatrix * actualWeights.asDiagonal();
+  Eigen::Matrix4d K = weightedQuatMatrix * quatMatrix.transpose();
 
-    // Let's create a weighted version of the quatMatrix that mirrors the Python logic:
-    // Python's `weights * quat.T` means each column of quat.T (which is a quaternion) is scaled by its weight.
-    // Since quatMatrix is 4xN where columns are quaternions, to scale columns, we multiply by a diagonal matrix.
-    Eigen::MatrixXd weightedQuatMatrix = quatMatrix * actualWeights.asDiagonal();
+  // Step 4: Eigen decomposition
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> es(K);
+  if (es.info() != Eigen::Success) {
+    throw std::runtime_error("Eigen decomposition failed.");
+  }
 
-    // Calculate K = weightedQuatMatrix * quatMatrix.transpose()
-    // This is equivalent to sum_{i=1 to N} (w_i * q_i * q_i^T)
-    Eigen::Matrix4d K = weightedQuatMatrix * quatMatrix.transpose();
-
-    // Compute eigenvalues and eigenvectors of K
-    Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> es(K);
-
-    // The eigenvector corresponding to the largest eigenvalue is the mean quaternion.
-    // Eigen::SelfAdjointEigenSolver stores eigenvalues in increasing order,
-    // so the largest eigenvalue corresponds to the last column (index 3) of the eigenvectors.
-    Eigen::Vector4d meanQuatVec = es.eigenvectors().col(3);
-
-    // Create the mean quaternion and normalize it to ensure it's a valid unit quaternion.
-    Eigen::Quaterniond meanRotation(meanQuatVec(0), meanQuatVec(1), meanQuatVec(2), meanQuatVec(3));
-    meanRotation.normalize();
-
-    return meanRotation;
+  // Step 5: Extract dominant eigenvector (last column) as mean quaternion
+  Eigen::Vector4d meanQuatVec = es.eigenvectors().col(3);
+  Eigen::Quaterniond meanRotation(meanQuatVec(1), meanQuatVec(2),
+                                  meanQuatVec(3), meanQuatVec(0));
+  return meanRotation.normalized();
 }
 
 void waitTillReady(tf2_ros::Buffer &tf_buffer, int num_cameras) {
@@ -110,10 +95,7 @@ class StateEstimator {
 protected:
   tf2::Transform m0_to_m1;
   ros::Publisher m0_to_m1_pub;
-  std::vector<double> t_x;
-  std::vector<double> t_y;
-  std::vector<double> t_z;
-  std::vector<double> t_dist;
+  std::vector<std::tuple<double, double, double>> translations;
   std::vector<Eigen::Quaterniond> rotations;
 
 public:
@@ -125,29 +107,16 @@ public:
 
   virtual void Computation() {}
 
-public:
-  void Process(std::vector<tf2::Transform> &transforms) {
-    // Clear old lists for new batch
-    t_x.clear();
-    t_y.clear();
-    t_z.clear();
-    rotations.clear();
-
-    for (const tf2::Transform &tf : transforms) {
-      double r, p, y;
-      auto origin = tf.getOrigin();
-      auto rotation = tf.getRotation();
-
-      auto eigen_rot = Eigen::Quaterniond(rotation.w(), rotation.x(),
-                                                rotation.y(), rotation.z());
-      t_x.push_back(origin.x());
-      t_y.push_back(origin.y());
-      t_z.push_back(origin.z());
-      t_dist.push_back(origin.length());
-      rotations.push_back(eigen_rot);
-    }
-
-    Computation();
+  void AddTransform(
+      const tf2::Transform &transform) {
+    m0_to_m1 = transform;
+    translations.emplace_back(
+        transform.getOrigin().x(), transform.getOrigin().y(),
+        transform.getOrigin().z());
+    rotations.emplace_back(transform.getRotation().w(),
+                           transform.getRotation().x(),
+                           transform.getRotation().y(),
+                           transform.getRotation().z());
   }
 };
 
@@ -155,16 +124,32 @@ class AverageEstimator : public StateEstimator {
 public:
   AverageEstimator(ros::NodeHandle &nh) : StateEstimator(nh) {}
   void Computation() override {
-    double avg_x = std::accumulate(t_x.begin(), t_x.end(), 0.0) / t_x.size();
-    double avg_y = std::accumulate(t_y.begin(), t_y.end(), 0.0) / t_y.size();
-    double avg_z = std::accumulate(t_z.begin(), t_z.end(), 0.0) / t_z.size();
+    if (translations.empty() || rotations.empty()) {
+      ROS_WARN("No transforms received yet, skipping computation.");
+      return;
+    }
+    double avg_x =
+        std::accumulate(
+            translations.begin(), translations.end(), 0.0,
+            [](double sum, const auto &t) { return sum + std::get<0>(t); }) /
+        translations.size();
+    double avg_y =
+        std::accumulate(
+            translations.begin(), translations.end(), 0.0,
+            [](double sum, const auto &t) { return sum + std::get<1>(t); }) /
+        translations.size();
+    double avg_z =
+        std::accumulate(
+            translations.begin(), translations.end(), 0.0,
+            [](double sum, const auto &t) { return sum + std::get<2>(t); }) /
+        translations.size();
 
     Eigen::Quaterniond q = rotationMean(rotations);
 
     geometry_msgs::TransformStamped msg;
     msg.header.stamp = ros::Time::now();
-    msg.header.frame_id = "aruco_marker_0";
-    msg.child_frame_id = "aruco_marker_1";
+    msg.header.frame_id = "aruco_marker_1_from_0_for_all_cameras";
+    msg.child_frame_id = "world";
     msg.transform.translation.x = avg_x;
     msg.transform.translation.y = avg_y;
     msg.transform.translation.z = avg_z;
@@ -196,8 +181,14 @@ int main(int argc, char **argv) {
   waitTillReady(tf_buffer, num_cameras);
   ROS_INFO("All cameras are ready!");
 
-  // now all cameras can see global frame
-  std::vector<tf2::Transform> transforms;
+  std::thread computation_thread(
+      [&state_estimator]() {
+        ros::Rate rate(10);
+        while (ros::ok()) {
+          state_estimator.Computation();
+          rate.sleep();
+        }
+      });
 
   while (ros::ok()) {
     for (int i = 0; i < num_cameras; i++) {
@@ -223,21 +214,21 @@ int main(int argc, char **argv) {
         transformStampedToTransform(m0_to_m1_msg, m0_to_m1);
         m0_to_m1_msg.child_frame_id =
             "aruco_marker_1_from_0_for_camera_" + std::to_string(cameraId);
-        m0_to_m1_msg.header.frame_id = "aruco_marker_1_from_camera_" +
-                                       std::to_string(cameraId);
+        m0_to_m1_msg.header.frame_id =
+            "aruco_marker_1_from_camera_" + std::to_string(cameraId);
         m0_to_m1_msg.header.stamp = ros::Time::now();
         tf_br.sendTransform(m0_to_m1_msg);
-        transforms.push_back(m0_to_m1);
+        state_estimator.AddTransform(m0_to_m1);
       } catch (const tf2::TransformException &ex) {
         ROS_WARN("Could not get transform for camera %d: %s", cameraId,
                  ex.what());
         continue;
       }
     }
-
     ros::spinOnce();
-    // rate.sleep();
   }
+
+  computation_thread.join();
 
   return 0;
 }

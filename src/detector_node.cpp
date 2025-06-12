@@ -199,14 +199,14 @@ private:
           transform.transform.translation.y = t_inv.y();
           transform.transform.translation.z = t_inv.z();
 
-          ROS_INFO_STREAM("CAMERA " << camera_id << ": Detected marker "
-                                    << markerIds[i] << " with translation: "
-                                    << transform.transform.translation.x << ", "
-                                    << transform.transform.translation.y << ", "
-                                    << transform.transform.translation.z
-                                    << " and rotation: " << q_inv.x() << ", "
-                                    << q_inv.y() << ", " << q_inv.z() << ", "
-                                    << q_inv.w());
+          // ROS_INFO_STREAM("CAMERA " << camera_id << ": Detected marker "
+          //                           << markerIds[i] << " with translation: "
+          //                           << transform.transform.translation.x << ", "
+          //                           << transform.transform.translation.y << ", "
+          //                           << transform.transform.translation.z
+          //                           << " and rotation: " << q_inv.x() << ", "
+          //                           << q_inv.y() << ", " << q_inv.z() << ", "
+          //                           << q_inv.w());
 
           transform.transform.rotation.x = q_inv.x();
           transform.transform.rotation.y = q_inv.y();
@@ -214,6 +214,20 @@ private:
           transform.transform.rotation.w = q_inv.w();
 
           tf_br.sendTransform(transform);
+
+          if (markerIds[i] == 0) {
+            transform.header.frame_id =
+                "world"; // Global marker frame is the world frame
+            transform.child_frame_id = cameraName;
+            transform.transform.translation.x = tf_orig.getOrigin().x();
+            transform.transform.translation.y = tf_orig.getOrigin().y();
+            transform.transform.translation.z = tf_orig.getOrigin().z();
+            transform.transform.rotation.x = tf_orig.getRotation().x();
+            transform.transform.rotation.y = tf_orig.getRotation().y();
+            transform.transform.rotation.z = tf_orig.getRotation().z();
+            transform.transform.rotation.w = tf_orig.getRotation().w();
+            tf_br.sendTransform(transform);
+          }
           // ROS_INFO("CAMERA %d: Sent transform to marker %d", camera_id,
           //  markerIds[i]);
 
